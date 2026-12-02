@@ -1,12 +1,12 @@
 # Event data sources
 
-As of Oct 2026. Re-check terms before turning anything on.
+As of Nov 2026. Re-check terms before turning anything on.
 
 | Source | Access | NYC "tonight" search? | Status in code |
 |---|---|---|---|
 | **Seed** | Ours | Yes | ✅ On. Made-up `[demo]` events at real venues so dev is never empty |
 | **Ticketmaster Discovery API v2** | Free key, 5,000 calls/day, 5 req/s | Yes (geoPoint + radius + date range) | ✅ On when `TICKETMASTER_API_KEY` is set. Covers big venues, concerts, comedy, sports |
-| **Resident Advisor** | **No public API.** ra.co/graphql is the website's internal endpoint | Technically yes, but unofficial | ⛔ Stub only. Ask RA for a partner feed first; scraping is a ToS risk and can break without warning |
+| **Resident Advisor** | **No public API.** Reads the Apollo cache ra.co embeds in its own pages | Yes, but unofficial and bot-blocked | ⚠️ Implemented, **off** unless `RA_ENABLED` is set. See [Resident Advisor](#resident-advisor) below |
 | **Eventbrite** | Public API, but event search was shut off in Feb 2020 | No. Only events by known organizer/venue ID | ⛔ Stub. Feasible with a curated list of NYC organizer IDs |
 | **Promoter / user submissions** | Ours | Yes | Phase 1. Probably the best source for underground events RA lists |
 | **NYC Open Data / NYC Parks events** | Free | Yes, but many have no coordinates | Phase 1 candidate (needs geocoding) |
@@ -19,6 +19,47 @@ As of Oct 2026. Re-check terms before turning anything on.
 3. Drop events outside `NYC_BOUNDS` or without coordinates.
 4. Set `popularity` (0–1) from whatever signal the source has (RSVPs, interested counts, sell-through). Use 0.3 if there's none.
 5. Register it in `sources/index.ts` and gate it on its API key.
+
+## Resident Advisor
+
+`apps/server/src/sources/ra.ts`. Reads `__NEXT_DATA__` from `ra.co/events/us/newyork`
+— the Apollo cache the page itself renders from — rather than any private
+endpoint. Hourly (`intervalMin: 60`), independent of `INGEST_INTERVAL_MIN`.
+
+**It will not return events as-is.** As of Nov 2026 `ra.co/events/*` sits behind
+DataDome bot protection: a plain server-side request gets `403` and a
+`captcha-delivery.com` CAPTCHA page. The source detects that and fails with
+`RaBlockedError`, so ingest logs `ra: error: ra.co served a bot challenge ...`
+and every other source carries on. Defeating that protection is deliberately
+out of scope. To get real data:
+
+- ask RA for a partner feed and point the source at it, or
+- set `RA_COOKIE` to a session you are entitled to use.
+
+Either way it stays a ToS question — check RA's terms before turning it on.
+`ra.co/music` (reviews, news, podcasts) is *not* blocked, if editorial content
+is ever wanted for the News Stand panel.
+
+Notes for whoever picks this up:
+
+- **Refs, not values.** Apollo normalizes every entity with an id into its own
+  cache slot, so `venue`, `artists`, `genres` and images arrive as
+  `{ "__ref": "Venue:119" }`. Read them with `deref` / `derefList`, or you store
+  the literal string `[object Object]` instead of a venue name.
+- **Don't match query keys exactly.** ROOT_QUERY keys embed their arguments
+  verbatim (`eventListings({"filters":...,"pageSize":20})`), so an exact-string
+  lookup breaks when RA changes a default. `collectEvents` takes every
+  `__typename === "Event"` entity instead and lets the window/bounds filters
+  discard the rest.
+- **Times have no offset.** `startTime` looks like `2026-11-19T23:00:00.000`,
+  venue-local. `raTimeToIso` converts it as New York wall time (DST-aware);
+  `new Date()` would read it in the server's own zone.
+- **Field names are RA's internal schema** and can change without notice.
+  Everything is read defensively and an event missing anything essential is
+  dropped, so drift shows up as "0 events", never as corrupt rows.
+- **Coordinates.** RA listings often carry only a venue name, so
+  `sources/nyc-venues.ts` maps names to approximate coordinates. Events at
+  venues not in that table are dropped and the names logged — add them.
 
 ## Heat signals worth adding later
 - Check-ins ("I'm here") and RSVPs on cozy itself.
